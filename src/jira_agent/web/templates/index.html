@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if config %}
+<div class="card">
+  <h1>Paste team updates</h1>
+  <p class="muted">Standup notes, chat messages, emails: anything. Nothing is written to Jira until you review and approve it.</p>
+  <form method="post" action="/plan" id="plan-form">
+    <textarea name="text" rows="14" required
+      placeholder="e.g.&#10;Silas: finished the login form, starting on validation tomorrow.&#10;Venessa: blocked on the fee API, waiting for finance.">{{ text }}</textarea>
+    <label>Updates are from (optional)
+      <select name="update_from">
+        <option value="">Several people / named in the text</option>
+        {% for m in config.team %}
+        <option value="{{ m.name }}" {% if m.name == update_from %}selected{% endif %}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="actions">
+      <button type="submit" class="primary" id="plan-btn">Propose changes</button>
+      <span id="working" class="muted" hidden>Reading the board and asking Claude... this can take up to a minute.</span>
+    </div>
+  </form>
+</div>
+<script>
+document.getElementById('plan-form').addEventListener('submit', function () {
+  document.getElementById('plan-btn').disabled = true;
+  document.getElementById('working').hidden = false;
+});
+</script>
+{% else %}
+<div class="card">
+  <h1>Setup needed</h1>
+  <p>No valid board settings were found. In the terminal, run <code>jira-agent init</code>, then restart the server.</p>
+</div>
+{% endif %}
+{% endblock %}

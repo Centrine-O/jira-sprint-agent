@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h1>Run #{{ run.id }} <span class="muted small">{{ run.status | replace('_', ' ') }}{% if run.dry_run %} · dry run{% endif %}</span></h1>
+  <p class="muted small">
+    {{ run.started_at | replace('T', ' ') }} UTC · by {{ run.runner }} · {{ run.project_key }} ·
+    model {{ run.model }} · prompt {{ run.prompt_version }} · {{ run.input_tokens }} in / {{ run.output_tokens }} out tokens
+  </p>
+  {% if run.plan and run.plan.summary %}<p><strong>{{ run.plan.summary }}</strong></p>{% endif %}
+  <h2>Pasted updates</h2>
+  <pre>{{ run.updates_text }}</pre>
+</div>
+<div class="card">
+  <h2>Actions</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Action</th><th>Issue</th><th>Decision</th><th>Outcome</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for r in run.results %}
+    {% set a = actions.get(r.action_id, {}) %}
+    <tr>
+      <td><strong>{{ r.action_id }}</strong> {{ r.action_type | replace('_', ' ') }}</td>
+      <td>{% if r.issue_key and not r.issue_key.startswith('NEW-') %}
+            <a href="{{ jira_url }}/browse/{{ r.issue_key }}" target="_blank" rel="noopener">{{ r.issue_key }}</a>
+          {% else %}{{ r.issue_key or '' }}{% endif %}</td>
+      <td>{{ r.decision }}</td>
+      <td>{% if r.outcome == 'applied' %}<span class="ok">applied</span>
+          {% elif r.outcome == 'failed' %}<span class="bad">failed</span>
+          {% else %}{{ r.outcome }}{% endif %}</td>
+      <td class="small">
+        {% for k in ['summary', 'status', 'comment', 'time_spent', 'assignee', 'link_type', 'link_target', 'sprint'] %}
+          {% if a.get(k) %}<div><span class="muted">{{ k | replace('_', ' ') }}:</span> {{ a.get(k) }}</div>{% endif %}
+        {% endfor %}
+        {% if r.before is not none %}<div><span class="muted">before:</span> {{ r.before }}</div>{% endif %}
+        {% if r.after is not none %}<div><span class="muted">after:</span> {{ r.after }}</div>{% endif %}
+        {% if r.error %}<div class="bad">{{ r.error }}</div>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+<p><a href="/history">Back to history</a></p>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h1>{% if dry_run %}Dry run: nothing was written to Jira{% else %}Applied to Jira{% endif %}
+    <span class="muted small">run #{{ run_id }}</span></h1>
+  <p>
+    <span class="ok">{{ counts['applied'] }} applied</span> ·
+    {{ counts['dry-run'] }} dry-run ·
+    <span class="warn">{{ counts['skipped'] }} skipped</span> ·
+    <span class="bad">{{ counts['failed'] }} failed</span>
+  </p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Result</th><th>Action</th><th>What happened</th></tr></thead>
+    <tbody>
+    {% for o in outcomes %}
+    <tr>
+      <td>
+        {% if o.outcome == 'applied' %}<span class="badge ok">APPLIED</span>
+        {% elif o.outcome == 'dry-run' %}<span class="badge">DRY RUN</span>
+        {% elif o.outcome == 'skipped' %}<span class="badge warn">SKIPPED</span>
+        {% else %}<span class="badge bad">FAILED</span>{% endif %}
+      </td>
+      <td><strong>{{ o.action_id }}</strong> {{ o.action_type | replace('_', ' ') }}</td>
+      <td>{{ o.message }}
+        {% if o.url %}<div><a href="{{ o.url }}" target="_blank" rel="noopener">{{ o.issue_key }}</a></div>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {% if dry_run and counts['dry-run'] %}
+  <form method="post" action="/apply/{{ p.id }}">
+    {% for a in approved %}<input type="hidden" name="approved" value="{{ a }}">{% endfor %}
+    {% for k, v in confirmations.items() %}<input type="hidden" name="confirm_{{ k }}" value="{{ v }}">{% endfor %}
+    <div class="actions">
+      <button type="submit" name="mode" value="apply" class="primary"
+              onclick="return confirm('Apply these {{ counts['dry-run'] }} change(s) to Jira now?')">
+        Apply these {{ counts['dry-run'] }} change(s) for real</button>
+      <a href="/review/{{ p.id }}">Back to the review</a>
+    </div>
+  </form>
+  {% endif %}
+</div>
+<p><a href="/">Paste new updates</a> · <a href="/history/{{ run_id }}">Full record of this run</a></p>
+{% endblock %}

@@ -13,6 +13,9 @@ from typing import Any, Iterator
 import httpx
 
 from jira_agent.config import Secrets, get_secrets
+from jira_agent.logs import get_logger
+
+log = get_logger("jira")
 
 # Status codes that mean "try again later" rather than "your request is wrong".
 RETRYABLE_STATUS = {429, 502, 503, 504}
@@ -137,15 +140,18 @@ class JiraClient:
         attempt = 0
 
         while True:
+            started = time.monotonic()
             try:
                 response = self._http.request(
                     method, path, params=params, json=json, files=files, headers=headers
                 )
             except httpx.TransportError as exc:
+                log.warning("Network problem on %s %s (attempt %d): %s", method, path, attempt + 1, exc)
                 if can_retry and attempt < self.max_retries:
                     self._wait(attempt, None)
                     attempt += 1
                     continue
+                log.error("Could not reach Jira for %s %s after %d attempts", method, path, attempt + 1)
                 raise JiraError(
                     f"Couldn't reach Jira at {self.base_url}. "
                     "Check your internet connection and JIRA_BASE_URL."
@@ -154,13 +160,17 @@ class JiraClient:
             status = response.status_code
             should_retry = status in RETRYABLE_STATUS and (can_retry or status == 429)
             if should_retry and attempt < self.max_retries:
+                log.warning("Jira %s %s returned HTTP %d; retrying (attempt %d)", method, path, status, attempt + 1)
                 self._wait(attempt, response.headers.get("Retry-After"))
                 attempt += 1
                 continue
 
             if status >= 400:
+                log.error("Jira %s %s failed: HTTP %d %s", method, path, status, "; ".join(_error_details(response)))
                 raise JiraError(_friendly_message(response), status, _error_details(response))
 
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            (log.info if method != "GET" else log.debug)("Jira %s %s -> %d (%d ms)", method, path, status, elapsed_ms)
             if status == 204 or not response.content:
                 return None
             try:

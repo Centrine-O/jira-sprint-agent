@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block content %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h1>Review proposed changes</h1>
+  <p><strong>{{ p.result.plan.summary }}</strong></p>
+  <p class="muted small">High-confidence actions are pre-ticked. Blocked actions can't be applied; the reason is shown.</p>
+
+  <form method="post" action="/apply/{{ p.id }}" id="apply-form">
+    {% if rows %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Action</th><th>Change</th><th>From the update</th><th>Check</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      <tr class="{{ 'blocked' if not r.c.ok }}">
+        <td>{% if r.c.ok %}<input type="checkbox" class="pick" name="approved" value="{{ r.a.id }}" {% if r.default_on %}checked{% endif %}>{% endif %}</td>
+        <td>
+          <strong>{{ r.a.id }}</strong> {{ r.a.type | replace('_', ' ') }}<br>
+          {% if r.a.target %}
+            {% if r.a.target.startswith('NEW-') %}<span class="tag">{{ r.a.target }} (new)</span>
+            {% else %}<a href="{{ jira_url }}/browse/{{ r.a.target }}" target="_blank" rel="noopener">{{ r.a.target }}</a>{% endif %}
+          {% endif %}
+          <div><span class="badge conf {{ r.a.confidence }}">{{ r.a.confidence }}</span></div>
+        </td>
+        <td>
+          {% for k, v in r.details.items() %}
+            <div><span class="muted">{{ k | replace('_', ' ') }}:</span>
+              {% if v is string %}{{ v }}{% elif v is iterable %}{{ v | join(', ') }}{% else %}{{ v }}{% endif %}</div>
+          {% endfor %}
+          {% if r.a.on_behalf_of %}<div class="muted small">for {{ r.a.on_behalf_of }}</div>{% endif %}
+          {% if r.high_impact and r.c.ok %}
+            <div class="danger small">High impact. Type <strong>{{ r.sprint_name }}</strong> to confirm:<br>
+              <input name="confirm_{{ r.a.id }}" autocomplete="off"></div>
+          {% endif %}
+        </td>
+        <td><q>{{ r.a.source_text }}</q><div class="muted small">{{ r.a.reasoning }}</div></td>
+        <td>
+          {% if r.c.ok %}<span class="ok">READY</span>{% else %}<span class="bad"><strong>BLOCKED</strong></span>{% endif %}
+          {% for e in r.c.errors %}<div class="bad small">{{ e }}</div>{% endfor %}
+          {% for w in r.c.warnings %}<div class="warn small">{{ w }}</div>{% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="actions">
+      <button type="button" onclick="pickAll(true)">Tick all ready</button>
+      <button type="button" onclick="pickAll(false)">Untick all</button>
+      <span style="flex:1"></span>
+      <button type="submit" name="mode" value="dry">Dry run (no changes)</button>
+      <button type="submit" name="mode" value="apply" class="primary"
+              onclick="return confirm('Apply the ticked changes to Jira now?')">Apply to Jira</button>
+    </div>
+    {% else %}
+    <p>No changes proposed: everything in these updates is already on the board, or needs clarifying below.</p>
+    {% endif %}
+  </form>
+</div>
+
+{% if p.result.plan.clarifications %}
+<div class="card">
+  <h2>Claude needs clarification</h2>
+  <p class="muted small">Answer any of these and the updates will be re-planned with your answers. Leave a box empty to skip it.</p>
+  <form method="post" action="/clarify/{{ p.id }}" id="clarify-form">
+    {% for q in p.result.plan.clarifications %}
+    <label>
+      <strong>{{ q.question }}</strong>
+      {% if q.options %}<div class="muted small">Options: {{ q.options | join(' · ') }}</div>{% endif %}
+      <div class="muted small">From: <q>{{ q.source_text }}</q></div>
+      <input name="answer_{{ loop.index0 }}" style="width:100%; margin-top:.35rem" autocomplete="off">
+    </label>
+    {% endfor %}
+    <div class="actions">
+      <button type="submit" id="clarify-btn">Re-plan with these answers</button>
+      <span id="clarify-working" class="muted" hidden>Re-planning...</span>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<p class="muted small">Model {{ p.result.model }} · prompt {{ p.result.prompt_version }} ·
+  {{ p.result.input_tokens }} in / {{ p.result.output_tokens }} out tokens · this plan expires after 1 hour.</p>
+
+<script>
+function pickAll(on) { document.querySelectorAll('input.pick').forEach(function (b) { b.checked = on; }); }
+var cf = document.getElementById('clarify-form');
+if (cf) cf.addEventListener('submit', function () {
+  document.getElementById('clarify-btn').disabled = true;
+  document.getElementById('clarify-working').hidden = false;
+});
+</script>
+{% endblock %}

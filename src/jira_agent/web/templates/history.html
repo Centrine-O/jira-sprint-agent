@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h1>History</h1>
+  {% if runs %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Run</th><th>When (UTC)</th><th>By</th><th>Project</th><th>Mode</th><th>Status</th><th>Applied</th><th>Failed</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+    <tr>
+      <td><a href="/history/{{ r.id }}">#{{ r.id }}</a></td>
+      <td>{{ r.started_at | replace('T', ' ') }}</td>
+      <td>{{ r.runner }}</td>
+      <td>{{ r.project_key }}</td>
+      <td>{% if r.dry_run %}dry run{% else %}<strong>live</strong>{% endif %}</td>
+      <td>{{ r.status | replace('_', ' ') }}</td>
+      <td class="ok">{{ r.applied }}</td>
+      <td class="{{ 'bad' if r.failed }}">{{ r.failed }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No runs yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

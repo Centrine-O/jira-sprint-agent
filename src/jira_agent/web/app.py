@@ -1,0 +1,272 @@
+"""Local web interface: paste updates -> review -> approve -> results.
+
+Runs on 127.0.0.1 only (see `jira-agent serve`). Uses the same planner,
+validator, executor and audit log as the command line.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
+
+from jira_agent.audit.log import AuditLog
+from jira_agent.board_config import DEFAULT_CONFIG_PATH, BoardConfig, ConfigError, load_board_config
+from jira_agent.config import get_secrets
+from jira_agent.executor.executor import ActionOutcome, Executor
+from jira_agent.executor.validator import CheckedAction, validate_plan
+from jira_agent.jira.client import JiraClient, JiraError
+from jira_agent.planner.context import build_board_context
+from jira_agent.planner.planner import PlannerError, PlanResult, plan_updates
+from jira_agent.planner.schema import HIGH_IMPACT
+
+TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+PENDING_TTL_SECONDS = 60 * 60  # an unapplied plan expires after 1 hour
+COMMON_FIELDS = {"id", "type", "target", "depends_on", "source_text", "on_behalf_of", "confidence", "reasoning"}
+
+from jira_agent.logs import get_logger, setup_logging  # noqa: E402
+
+setup_logging()
+log = get_logger("web")
+
+app = FastAPI(title="Jira Sprint Agent", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@dataclass
+class PendingPlan:
+    id: str
+    created: float
+    text: str
+    update_from: str | None
+    runner: str
+    result: PlanResult
+    checked: list[CheckedAction]
+
+
+_pending: dict[str, PendingPlan] = {}
+_lock = threading.Lock()
+
+
+# ---- helpers ---------------------------------------------------------------
+
+def _config_path() -> Path:
+    return Path(os.environ.get("JIRA_AGENT_CONFIG", str(DEFAULT_CONFIG_PATH)))
+
+
+def _jira_url() -> str:
+    try:
+        return get_secrets().jira_base_url
+    except Exception:
+        return ""
+
+
+def _render(request: Request, name: str, **context) -> HTMLResponse:
+    context.setdefault("jira_url", _jira_url())
+    context.setdefault("config_file", str(_config_path()))
+    return TEMPLATES.TemplateResponse(request, name, context)
+
+
+def _cleanup() -> None:
+    now = time.time()
+    with _lock:
+        for pid in [pid for pid, p in _pending.items() if now - p.created > PENDING_TTL_SECONDS]:
+            del _pending[pid]
+
+
+def _get_pending(pid: str) -> PendingPlan | None:
+    _cleanup()
+    with _lock:
+        return _pending.get(pid)
+
+
+def _make_plan(config: BoardConfig, text: str, update_from: str | None) -> PendingPlan:
+    with AuditLog() as audit:
+        recent = audit.recent_changes(config.project_key)
+    with JiraClient() as jira:
+        runner = jira.get("/rest/api/3/myself").get("displayName", "Scrum Master")
+        context = build_board_context(jira, config, recent_changes=recent)
+        result = plan_updates(config, context, text, runner=runner, update_from=update_from)
+        checked = validate_plan(result.plan, config, context, jira)
+    pending = PendingPlan(
+        id=secrets.token_urlsafe(12), created=time.time(), text=text,
+        update_from=update_from, runner=runner, result=result, checked=checked,
+    )
+    with _lock:
+        _pending[pending.id] = pending
+    return pending
+
+
+def _execute(
+    config: BoardConfig,
+    pending: PendingPlan,
+    approved: set[str],
+    confirmed: set[str],
+    dry_run: bool,
+) -> tuple[int, list[ActionOutcome]]:
+    status = "dry_run" if dry_run else "completed"
+    if not approved:
+        status = "cancelled"
+    with JiraClient() as jira, AuditLog() as audit:
+        result = pending.result
+        run_id = audit.start_run(
+            runner=pending.runner, project_key=config.project_key, updates_text=pending.text,
+            plan=result.plan.model_dump(mode="json"), model=result.model,
+            prompt_version=result.prompt_version, input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens, dry_run=dry_run,
+        )
+        executor = Executor(jira, config, audit, run_id, pending.runner,
+                            dry_run=dry_run, confirmed_high_impact=confirmed)
+        outcomes = executor.run(pending.checked, approved)
+        if status == "completed" and any(o.outcome == "failed" for o in outcomes):
+            status = "completed_with_errors"
+        audit.finish_run(run_id, status)
+    return run_id, outcomes
+
+
+def _review_rows(pending: PendingPlan) -> list[dict]:
+    rows = []
+    for c in pending.checked:
+        a = c.action
+        rows.append({
+            "c": c,
+            "a": a,
+            "details": {k: v for k, v in a.model_dump().items()
+                        if k not in COMMON_FIELDS and v not in (None, [], "")},
+            "high_impact": a.type in HIGH_IMPACT,
+            "default_on": c.ok and a.confidence == "high" and a.type not in HIGH_IMPACT,
+            "sprint_name": c.resolved.get("sprint_name") or a.sprint or "",
+        })
+    return rows
+
+
+# ---- pages -----------------------------------------------------------------
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request) -> HTMLResponse:
+    try:
+        config, error = load_board_config(_config_path()), None
+    except ConfigError as exc:
+        config, error = None, str(exc)
+    return _render(request, "index.html", config=config, error=error, text="", update_from="")
+
+
+@app.post("/plan", response_class=HTMLResponse)
+async def make_plan(request: Request, text: str = Form(""), update_from: str = Form("")):
+    try:
+        config = load_board_config(_config_path())
+    except ConfigError as exc:
+        return _render(request, "index.html", config=None, error=str(exc), text=text, update_from=update_from)
+    if not text.strip():
+        return _render(request, "index.html", config=config, error="Paste some updates first.",
+                       text=text, update_from=update_from)
+    try:
+        pending = await run_in_threadpool(_make_plan, config, text, update_from or None)
+    except (JiraError, PlannerError) as exc:
+        return _render(request, "index.html", config=config, error=str(exc), text=text, update_from=update_from)
+    return RedirectResponse(f"/review/{pending.id}", status_code=303)
+
+
+@app.get("/review/{pid}", response_class=HTMLResponse)
+def review(request: Request, pid: str) -> HTMLResponse:
+    pending = _get_pending(pid)
+    config = load_board_config(_config_path())
+    if pending is None:
+        return _render(request, "index.html", config=config, text="", update_from="",
+                       error="That plan has expired or was already applied. Paste the updates again.")
+    return _render(request, "review.html", config=config, p=pending, rows=_review_rows(pending), error=None)
+
+
+@app.post("/clarify/{pid}", response_class=HTMLResponse)
+async def clarify(request: Request, pid: str):
+    pending = _get_pending(pid)
+    config = load_board_config(_config_path())
+    if pending is None:
+        return RedirectResponse(f"/review/{pid}", status_code=303)
+    form = await request.form()
+    answers = []
+    for i, q in enumerate(pending.result.plan.clarifications):
+        answer = str(form.get(f"answer_{i}", "")).strip()
+        if answer:
+            answers.append(f"- Question: {q.question}\n  Answer: {answer}")
+    if not answers:
+        return RedirectResponse(f"/review/{pid}", status_code=303)
+    text = (pending.text.rstrip() + "\n\nAnswers from the Scrum Master to your earlier questions:\n"
+            + "\n".join(answers))
+    try:
+        new_pending = await run_in_threadpool(_make_plan, config, text, pending.update_from)
+    except (JiraError, PlannerError) as exc:
+        return _render(request, "review.html", config=config, p=pending,
+                       rows=_review_rows(pending), error=str(exc))
+    with _lock:
+        _pending.pop(pid, None)
+    return RedirectResponse(f"/review/{new_pending.id}", status_code=303)
+
+
+@app.post("/apply/{pid}", response_class=HTMLResponse)
+async def apply(request: Request, pid: str):
+    pending = _get_pending(pid)
+    config = load_board_config(_config_path())
+    if pending is None:
+        return _render(request, "index.html", config=config, text="", update_from="",
+                       error="That plan has expired or was already applied. Paste the updates again.")
+    form = await request.form()
+    dry_run = str(form.get("mode", "dry")) != "apply"
+    ready = {c.action.id for c in pending.checked if c.ok}
+    approved = {str(v) for v in form.getlist("approved")} & ready
+
+    confirmed: set[str] = set()
+    confirmations: dict[str, str] = {}
+    for c in pending.checked:
+        if c.action.id in approved and c.action.type in HIGH_IMPACT:
+            typed = str(form.get(f"confirm_{c.action.id}", "")).strip()
+            confirmations[c.action.id] = typed
+            name = c.resolved.get("sprint_name") or c.action.sprint or ""
+            if name and typed == name:
+                confirmed.add(c.action.id)
+
+    try:
+        run_id, outcomes = await run_in_threadpool(_execute, config, pending, approved, confirmed, dry_run)
+    except JiraError as exc:
+        return _render(request, "review.html", config=config, p=pending,
+                       rows=_review_rows(pending), error=f"Jira: {exc}")
+
+    if not dry_run:
+        with _lock:
+            _pending.pop(pid, None)  # can't be applied twice
+
+    order = {c.action.id: i for i, c in enumerate(pending.checked)}
+    outcomes = sorted(outcomes, key=lambda o: order.get(o.action_id, 0))
+    counts = {k: sum(1 for o in outcomes if o.outcome == k)
+              for k in ("applied", "dry-run", "skipped", "failed")}
+    return _render(
+        request, "results.html", config=config, p=pending, run_id=run_id, outcomes=outcomes,
+        counts=counts, dry_run=dry_run, approved=sorted(approved, key=lambda i: order.get(i, 0)),
+        confirmations=confirmations,
+    )
+
+
+@app.get("/history", response_class=HTMLResponse)
+def history(request: Request) -> HTMLResponse:
+    with AuditLog() as audit:
+        runs = audit.list_runs(50)
+    return _render(request, "history.html", runs=runs)
+
+
+@app.get("/history/{run_id}", response_class=HTMLResponse)
+def run_detail(request: Request, run_id: int) -> HTMLResponse:
+    with AuditLog() as audit:
+        run = audit.get_run(run_id)
+    if run is None:
+        with AuditLog() as audit:
+            runs = audit.list_runs(50)
+        return _render(request, "history.html", runs=runs, error=f"Run #{run_id} not found.")
+    actions = {a.get("id"): a for a in (run.get("plan") or {}).get("actions", [])}
+    return _render(request, "run.html", run=run, actions=actions)

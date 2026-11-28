@@ -49,6 +49,9 @@ def _recent_changes(config: BoardConfig) -> list[dict]:
 @app.callback()
 def main() -> None:
     """Jira Sprint Agent command-line tool."""
+    from jira_agent.logs import setup_logging
+
+    setup_logging(to_console=False)
 
 
 @app.command()
@@ -665,6 +668,28 @@ def run(
     )
     if dry_run and approved:
         _info("This was a dry run. Re-run with --apply to make these changes in Jira.")
+
+
+@app.command()
+def serve(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", help="Which board settings file to use."),
+    port: int = typer.Option(8000, "--port", help="Port to run on."),
+) -> None:
+    """Start the web interface on this computer only (http://127.0.0.1:PORT)."""
+    import os
+
+    import uvicorn
+
+    try:
+        config = load_board_config(config_path)
+    except ConfigError as exc:
+        _fail(str(exc))
+        raise typer.Exit(code=1)
+
+    os.environ["JIRA_AGENT_CONFIG"] = str(config_path)
+    _ok(f"Board: {config.project_key} ({config.board_name}), settings from {config_path}")
+    _ok(f"Open http://127.0.0.1:{port} in your browser. Press Ctrl+C here to stop.")
+    uvicorn.run("jira_agent.web.app:app", host="127.0.0.1", port=port, log_level="warning")
 
 
 if __name__ == "__main__":
