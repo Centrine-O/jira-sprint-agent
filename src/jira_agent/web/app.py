@@ -40,6 +40,26 @@ log = get_logger("web")
 app = FastAPI(title="Jira Sprint Agent", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    import logging as _logging
+    started = time.monotonic()
+    try:
+        response = await call_next(request)
+    except Exception:
+        log.exception("Page %s %s crashed", request.method, request.url.path)
+        raise
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if response.status_code >= 500:
+        level = _logging.ERROR
+    elif response.status_code >= 400:
+        level = _logging.WARNING
+    else:
+        level = _logging.DEBUG
+    log.log(level, "%s %s -> %d (%d ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+    return response
+
+
 @dataclass
 class PendingPlan:
     id: str

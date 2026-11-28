@@ -170,7 +170,7 @@ class JiraClient:
                 raise JiraError(_friendly_message(response), status, _error_details(response))
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
-            (log.info if method != "GET" else log.debug)("Jira %s %s -> %d (%d ms)", method, path, status, elapsed_ms)
+            (log.debug if method == "GET" or path.endswith("/search/jql") else log.info)("Jira %s %s -> %d (%d ms)", method, path, status, elapsed_ms)
             if status == 204 or not response.content:
                 return None
             try:

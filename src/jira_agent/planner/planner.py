@@ -20,6 +20,10 @@ from jira_agent.board_config import BoardConfig
 from jira_agent.config import get_secrets
 from jira_agent.planner.prompts import PROMPT_VERSION, SYSTEM_PROMPT, build_user_message
 from jira_agent.planner.schema import ActionPlan
+import time
+from jira_agent.logs import get_logger
+
+log = get_logger("planner")
 
 MAX_ATTEMPTS = 2
 
@@ -72,6 +76,7 @@ def plan_updates(
     input_tokens = output_tokens = 0
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        started = time.monotonic()
         try:
             response = client.messages.create(
                 model=model,
@@ -82,18 +87,23 @@ def plan_updates(
                 messages=messages,
             )
         except anthropic.NotFoundError as exc:
+            log.error("Claude call failed (%s): %s", type(exc).__name__, exc)
             raise PlannerError(
                 f"The model '{model}' wasn't found. Change claude.model in your config file."
             ) from exc
         except anthropic.AuthenticationError as exc:
+            log.error("Claude call failed (%s): %s", type(exc).__name__, exc)
             raise PlannerError("Anthropic rejected the API key. Check ANTHROPIC_API_KEY in .env.") from exc
         except anthropic.APIConnectionError as exc:
+            log.error("Claude call failed (%s): %s", type(exc).__name__, exc)
             raise PlannerError("Couldn't reach the Anthropic API. Check your internet connection.") from exc
         except anthropic.APIStatusError as exc:
+            log.error("Claude call failed (%s): %s", type(exc).__name__, exc)
             raise PlannerError(f"Anthropic API error (HTTP {exc.status_code}): {exc.message}") from exc
 
         input_tokens += response.usage.input_tokens
         output_tokens += response.usage.output_tokens
+        log.info("Claude %s answered in %d ms (%d in / %d out tokens, stop: %s, attempt %d)", model, int((time.monotonic() - started) * 1000), response.usage.input_tokens, response.usage.output_tokens, response.stop_reason, attempt)
 
         if response.stop_reason == "max_tokens":
             raise PlannerError(
@@ -103,6 +113,7 @@ def plan_updates(
 
         tool_use = next((block for block in response.content if block.type == "tool_use"), None)
         if tool_use is None:
+            log.warning("Claude replied without using submit_plan (attempt %d)", attempt)
             if attempt == MAX_ATTEMPTS:
                 raise PlannerError("Claude didn't return a plan. Try again.")
             messages.append({"role": "assistant", "content": response.content})
@@ -114,6 +125,7 @@ def plan_updates(
         try:
             plan = ActionPlan.model_validate(tool_use.input)
         except ValidationError as exc:
+            log.warning("Claude's plan failed validation (attempt %d): %s", attempt, str(exc)[:300])
             if attempt == MAX_ATTEMPTS:
                 raise PlannerError(f"Claude's plan was still invalid after a retry:\n{exc}") from exc
             messages.append({"role": "assistant", "content": response.content})
@@ -131,6 +143,7 @@ def plan_updates(
             })
             continue
 
+        log.info("Plan ready: %d actions, %d questions", len(plan.actions), len(plan.clarifications))
         return PlanResult(
             plan=plan,
             model=model,

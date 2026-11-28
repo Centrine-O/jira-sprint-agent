@@ -27,6 +27,11 @@ from jira_agent.executor.validator import CheckedAction
 from jira_agent.jira.adf import to_adf
 from jira_agent.jira.client import JiraClient, JiraError
 from jira_agent.planner.schema import HIGH_IMPACT, Action
+import logging
+from jira_agent.logs import get_logger
+
+_logger = get_logger("executor")
+OUTCOME_LEVEL = {"failed": logging.ERROR, "applied": logging.INFO, "skipped": logging.INFO, "dry-run": logging.INFO}
 
 BATCH = 50  # Jira Agile API accepts at most 50 issues per move
 
@@ -169,6 +174,7 @@ class Executor:
             error=error, before=before, after=after,
         )
         self.log(f"{a.id} {outcome}: {message}")
+        _logger.log(OUTCOME_LEVEL.get(outcome, logging.INFO), "Run #%d %s %s %s: %s", self.run_id, a.id, a.type, outcome, message)
         url = None
         if issue_key and outcome == "applied" and not issue_key.startswith("NEW-"):
             url = f"{self.jira.base_url}/browse/{issue_key}"
