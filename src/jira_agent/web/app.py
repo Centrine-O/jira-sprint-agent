@@ -290,3 +290,48 @@ def run_detail(request: Request, run_id: int) -> HTMLResponse:
         return _render(request, "history.html", runs=runs, error=f"Run #{run_id} not found.")
     actions = {a.get("id"): a for a in (run.get("plan") or {}).get("actions", [])}
     return _render(request, "run.html", run=run, actions=actions)
+
+
+# ---- monitoring ------------------------------------------------------------
+
+from datetime import datetime as _datetime  # noqa: E402
+
+from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
+
+from jira_agent.logs import LOG_FILE, read_logs  # noqa: E402
+from jira_agent.monitoring import run_health_checks  # noqa: E402
+
+_STATUS_ORDER = {"ok": 0, "warn": 1, "fail": 2}
+
+
+@app.get("/monitor", response_class=HTMLResponse)
+def monitor(request: Request) -> HTMLResponse:
+    try:
+        config = load_board_config(_config_path())
+    except ConfigError:
+        config = None
+    return _render(request, "monitor.html", config=config)
+
+
+@app.get("/monitor/health")
+async def monitor_health() -> JSONResponse:
+    checks = await run_in_threadpool(run_health_checks, _config_path())
+    overall = max((c["status"] for c in checks), key=lambda s: _STATUS_ORDER.get(s, 0), default="ok")
+    return JSONResponse({
+        "overall": overall,
+        "checked_at": _datetime.now().isoformat(timespec="seconds"),
+        "checks": checks,
+    })
+
+
+@app.get("/monitor/logs")
+def monitor_logs(offset: int | None = None, level: str = "INFO") -> JSONResponse:
+    entries, new_offset = read_logs(offset=offset, min_level=level, max_entries=500)
+    return JSONResponse({"entries": entries, "offset": new_offset})
+
+
+@app.get("/monitor/logs/download")
+def monitor_logs_download():
+    if not LOG_FILE.exists():
+        return JSONResponse({"error": "No log file yet."}, status_code=404)
+    return FileResponse(LOG_FILE, filename="agent.log", media_type="text/plain")

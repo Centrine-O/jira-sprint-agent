@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+  .health-head { display:flex; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:1rem; }
+  .overall { font-weight:700; padding:.25rem .7rem; border-radius:999px; border:2px solid currentColor; }
+  .overall.ok, .tile.ok .state { color:var(--ok); }
+  .overall.warn, .tile.warn .state { color:var(--warn); }
+  .overall.fail, .tile.fail .state { color:var(--bad); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:.75rem; }
+  .tile { border:1px solid var(--border); border-left-width:5px; border-radius:8px; padding:.7rem .85rem; background:var(--bg); }
+  .tile.ok { border-left-color:var(--ok); } .tile.warn { border-left-color:var(--warn); } .tile.fail { border-left-color:var(--bad); }
+  .tile .state { font-weight:700; font-size:.8rem; }
+  .tile .name { font-weight:600; margin:.15rem 0; }
+  .logbar { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin-bottom:.75rem; }
+  .logbox { height:480px; overflow:auto; background:var(--bg); border:1px solid var(--border); border-radius:8px;
+            padding:.5rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:.82rem; }
+  .line { padding:.15rem .25rem; border-radius:4px; white-space:pre-wrap; word-break:break-word; }
+  .line .t { color:var(--muted); } .line .s { color:var(--primary); }
+  .line.WARNING { background:color-mix(in srgb, var(--warn) 12%, transparent); }
+  .line.ERROR, .line.CRITICAL { background:color-mix(in srgb, var(--bad) 14%, transparent); }
+  .line.WARNING .l { color:var(--warn); font-weight:700; }
+  .line.ERROR .l, .line.CRITICAL .l { color:var(--bad); font-weight:700; }
+  .line.DEBUG { opacity:.7; }
+  .line details { margin:.2rem 0 .2rem 1.5rem; } .line summary { cursor:pointer; color:var(--muted); }
+  .hidden { display:none; }
+</style>
+
+<div class="card">
+  <div class="health-head">
+    <h1 style="margin:0">System health</h1>
+    <span id="overall" class="overall">checking...</span>
+    <span id="checked-at" class="muted small"></span>
+    <span style="flex:1"></span>
+    <button type="button" id="run-checks">Run checks now</button>
+  </div>
+  <div id="tiles" class="tiles"><p class="muted">Running checks...</p></div>
+  <p class="muted small" style="margin-bottom:0">Checks re-run automatically every 2 minutes. The Jira and Anthropic checks use no Claude tokens.</p>
+</div>
+
+<div class="card">
+  <h2>Live logs</h2>
+  <div class="logbar">
+    <label style="margin:0">Show
+      <select id="level">
+        <option value="INFO" selected>Info and above</option>
+        <option value="WARNING">Warnings and errors</option>
+        <option value="ERROR">Errors only</option>
+        <option value="DEBUG">Everything (debug)</option>
+      </select>
+    </label>
+    <input id="search" placeholder="Search logs..." style="flex:1; min-width:180px">
+    <label style="margin:0"><input type="checkbox" id="pause"> Pause</label>
+    <label style="margin:0"><input type="checkbox" id="follow" checked> Follow newest</label>
+    <button type="button" id="clear">Clear view</button>
+    <a href="/monitor/logs/download">Download log file</a>
+  </div>
+  <div id="logbox" class="logbox"></div>
+  <p class="muted small" style="margin-bottom:0"><span id="count">0</span> entries shown · updates every 3 seconds · includes web and command-line activity</p>
+</div>
+
+<script>
+(function () {
+  var box = document.getElementById('logbox'), level = document.getElementById('level'),
+      search = document.getElementById('search'), pause = document.getElementById('pause'),
+      follow = document.getElementById('follow'), count = document.getElementById('count');
+  var offset = null, MAX_LINES = 2000;
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+  function matches(line) { var q = search.value.trim().toLowerCase(); return !q || line.dataset.text.indexOf(q) !== -1; }
+
+  function addLine(entry) {
+    var line = el('div', 'line ' + (entry.level || 'INFO'));
+    line.appendChild(el('span', 't', (entry.time || '').replace('T', ' ') + ' '));
+    line.appendChild(el('span', 'l', (entry.level || '').padEnd(7) + ' '));
+    line.appendChild(el('span', 's', (entry.source || '') + ': '));
+    line.appendChild(el('span', 'm', entry.message || ''));
+    if (entry.detail) {
+      var d = el('details'); d.appendChild(el('summary', null, 'technical detail'));
+      d.appendChild(el('div', null, entry.detail)); line.appendChild(d);
+    }
+    line.dataset.text = [entry.time, entry.level, entry.source, entry.message, entry.detail || ''].join(' ').toLowerCase();
+    if (!matches(line)) line.classList.add('hidden');
+    box.appendChild(line);
+  }
+
+  function refreshCount() { count.textContent = box.querySelectorAll('.line:not(.hidden)').length; }
+
+  async function pollLogs() {
+    if (pause.checked) return;
+    try {
+      var url = '/monitor/logs?level=' + level.value + (offset !== null ? '&offset=' + offset : '');
+      var data = await (await fetch(url)).json();
+      offset = data.offset;
+      data.entries.forEach(addLine);
+      while (box.children.length > MAX_LINES) box.removeChild(box.firstChild);
+      if (follow.checked && data.entries.length) box.scrollTop = box.scrollHeight;
+      refreshCount();
+    } catch (e) { /* server restarting; try again next tick */ }
+  }
+
+  function resetLogs() { box.innerHTML = ''; offset = null; pollLogs(); }
+  level.addEventListener('change', resetLogs);
+  document.getElementById('clear').addEventListener('click', function () { box.innerHTML = ''; refreshCount(); });
+  search.addEventListener('input', function () {
+    box.querySelectorAll('.line').forEach(function (l) { l.classList.toggle('hidden', !matches(l)); });
+    refreshCount();
+  });
+
+  var labels = { ok: 'OK', warn: 'WARNING', fail: 'FAILED' };
+  async function runChecks() {
+    var btn = document.getElementById('run-checks'); btn.disabled = true; btn.textContent = 'Checking...';
+    try {
+      var data = await (await fetch('/monitor/health')).json();
+      var overall = document.getElementById('overall');
+      overall.className = 'overall ' + data.overall;
+      overall.textContent = data.overall === 'ok' ? 'All systems OK' : data.overall === 'warn' ? 'Needs attention' : 'Problem detected';
+      document.getElementById('checked-at').textContent = 'checked ' + data.checked_at.replace('T', ' ');
+      var tiles = document.getElementById('tiles'); tiles.innerHTML = '';
+      data.checks.forEach(function (c) {
+        var t = el('div', 'tile ' + c.status);
+        t.appendChild(el('div', 'state', labels[c.status] + ' · ' + c.ms + ' ms'));
+        t.appendChild(el('div', 'name', c.name));
+        t.appendChild(el('div', 'small', c.detail));
+        tiles.appendChild(t);
+      });
+    } catch (e) {
+      document.getElementById('overall').className = 'overall fail';
+      document.getElementById('overall').textContent = 'Monitor unreachable';
+    }
+    btn.disabled = false; btn.textContent = 'Run checks now';
+  }
+
+  document.getElementById('run-checks').addEventListener('click', runChecks);
+  runChecks(); pollLogs();
+  setInterval(pollLogs, 3000);
+  setInterval(runChecks, 120000);
+})();
+</script>
+{% endblock %}
