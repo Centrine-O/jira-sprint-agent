@@ -666,6 +666,17 @@ def run(
         f"\n{counts['applied']} applied, {counts['dry-run']} dry-run, "
         f"{counts['skipped']} skipped, {counts['failed']} failed."
     )
+    changed = list(dict.fromkeys(
+        o.issue_key for o in outcomes
+        if o.outcome == "applied" and o.issue_key and not o.issue_key.startswith("NEW-")
+    ))
+    if changed:
+        from urllib.parse import quote
+        base = get_secrets().jira_base_url
+        typer.secho("\nView in Jira:", bold=True)
+        _info("Changed issues: " + f"{base}/issues/?jql="
+              + quote(f"key in ({', '.join(changed)}) ORDER BY updated DESC"))
+        _info(f"Sprint board:   {base}/secure/RapidBoard.jspa?rapidView={config.board_id}")
     if dry_run and approved:
         _info("This was a dry run. Re-run with --apply to make these changes in Jira.")
 

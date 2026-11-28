@@ -9,6 +9,12 @@
     <span class="warn">{{ counts['skipped'] }} skipped</span> ·
     <span class="bad">{{ counts['failed'] }} failed</span>
   </p>
+  {% if not dry_run and (changed_url or board_url) %}
+  <div class="actions" style="margin:.25rem 0 1rem">
+    {% if changed_url %}<a class="btn primary" href="{{ changed_url }}" target="_blank" rel="noopener">View the {{ changed_keys | length }} changed issue{{ '' if changed_keys | length == 1 else 's' }} in Jira</a>{% endif %}
+    {% if board_url %}<a class="btn" href="{{ board_url }}" target="_blank" rel="noopener">Open the sprint board</a>{% endif %}
+  </div>
+  {% endif %}
   <div class="table-wrap">
   <table>
     <thead><tr><th>Result</th><th>Action</th><th>What happened</th></tr></thead>

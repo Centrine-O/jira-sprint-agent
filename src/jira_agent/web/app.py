@@ -266,10 +266,21 @@ async def apply(request: Request, pid: str):
     outcomes = sorted(outcomes, key=lambda o: order.get(o.action_id, 0))
     counts = {k: sum(1 for o in outcomes if o.outcome == k)
               for k in ("applied", "dry-run", "skipped", "failed")}
+    changed_keys = list(dict.fromkeys(
+        o.issue_key for o in outcomes
+        if o.outcome == "applied" and o.issue_key and not o.issue_key.startswith("NEW-")
+    ))
+    from urllib.parse import quote
+    base_url = _jira_url()
+    board_url = f"{base_url}/secure/RapidBoard.jspa?rapidView={config.board_id}" if base_url else ""
+    changed_url = (f"{base_url}/issues/?jql="
+                   + quote(f"key in ({', '.join(changed_keys)}) ORDER BY updated DESC")) \
+        if base_url and changed_keys else ""
     return _render(
         request, "results.html", config=config, p=pending, run_id=run_id, outcomes=outcomes,
         counts=counts, dry_run=dry_run, approved=sorted(approved, key=lambda i: order.get(i, 0)),
-        confirmations=confirmations,
+        confirmations=confirmations, board_url=board_url, changed_url=changed_url,
+        changed_keys=changed_keys,
     )
 
 

@@ -115,7 +115,7 @@ def build_board_context(
     sprint_issues: list[dict[str, Any]] = []
     if sprint:
         sprint_issues = _search(
-            jira, config, f"project = {key} AND sprint = {sprint['id']} ORDER BY Rank ASC"
+            jira, config, f"project = {key} AND (sprint in openSprints() OR sprint in futureSprints()) ORDER BY Rank ASC"
         )
 
     backlog = _search(
@@ -136,6 +136,7 @@ def build_board_context(
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "project": {"key": key, "name": config.project_name, "style": config.project_style},
         "sprint": sprint,
+        "open_sprints": list_open_sprints(jira, config),
         "sprint_issues": sprint_issues,
         "backlog": backlog,
         "epics": epics,
@@ -149,3 +150,16 @@ def build_board_context(
         "priorities": config.priorities,
         "recent_tool_changes": recent_changes or [],
     }
+
+def list_open_sprints(jira: JiraClient, config: BoardConfig) -> list[dict[str, Any]]:
+    """Every active and planned (future) sprint on the board, active first."""
+    sprints = list(jira.paginate(
+        f"/rest/agile/1.0/board/{config.board_id}/sprint",
+        params={"state": "active,future"},
+    ))
+    sprints.sort(key=lambda s: 0 if s.get("state") == "active" else 1)
+    return [
+        {"id": s["id"], "name": s["name"], "state": s["state"], "goal": s.get("goal", ""),
+         "start_date": s.get("startDate"), "end_date": s.get("endDate")}
+        for s in sprints
+    ]
