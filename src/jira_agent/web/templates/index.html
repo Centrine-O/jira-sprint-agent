@@ -7,7 +7,7 @@
   <p class="muted">Standup notes, chat messages, emails: anything. Nothing is written to Jira until you review and approve it.</p>
   <form method="post" action="/plan" id="plan-form">
     <textarea name="text" rows="14" required
-      placeholder="e.g.&#10;Silas: finished the login form, starting on validation tomorrow.&#10;Venessa: blocked on the fee API, waiting for finance.">{{ text }}</textarea>
+      placeholder="e.g.&#10;Person A: finished the login form, starting on validation tomorrow.&#10;Person B: blocked on the payments API, waiting on another team.">{{ text }}</textarea>
     <label>Updates are from (optional)
       <select name="update_from">
         <option value="">Several people / named in the text</option>
