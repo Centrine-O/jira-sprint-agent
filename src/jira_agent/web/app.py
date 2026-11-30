@@ -436,3 +436,25 @@ async def logout(request: Request):
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(SESSION_COOKIE)
     return response
+
+
+# ---- first account on a fresh hosted server --------------------------------
+
+def _bootstrap_admin() -> None:
+    """If no accounts exist and ADMIN_USERNAME/ADMIN_PASSWORD are set, create that account.
+
+    For hosts without terminal access (e.g. Render free tier). Ignored once any account exists.
+    """
+    name = os.environ.get("ADMIN_USERNAME", "").strip()
+    password = os.environ.get("ADMIN_PASSWORD", "")
+    if not name or not password:
+        return
+    try:
+        if auth.user_count() == 0:
+            auth.add_user(name, password)
+            log.info("Created the first account '%s' from ADMIN_USERNAME", name)
+    except Exception as exc:  # never stop the app from starting
+        log.error("Couldn't create the first account from ADMIN_USERNAME: %s", exc)
+
+
+_bootstrap_admin()

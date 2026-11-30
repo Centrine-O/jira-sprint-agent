@@ -1,0 +1,32 @@
+# Render setup for the Jira Sprint Agent (free plan).
+# Secrets marked sync: false are entered in the Render dashboard, never in Git.
+# config.yaml is uploaded as a Render "Secret File" named config.yaml.
+services:
+  - type: web
+    name: jira-sprint-agent
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && pip install --no-deps .
+    startCommand: uvicorn jira_agent.web.app:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: JIRA_AGENT_CONFIG
+        value: /etc/secrets/config.yaml
+      - key: JIRA_BASE_URL
+        sync: false
+      - key: JIRA_EMAIL
+        sync: false
+      - key: JIRA_API_TOKEN
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

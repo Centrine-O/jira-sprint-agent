@@ -15,7 +15,7 @@
     <p class="muted">Turns your team's updates into reviewed Jira changes.</p>
     {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
     {% if no_users %}
-      <div class="alert info">No accounts exist yet. Whoever runs the server creates one with <code>jira-agent user add NAME</code>.</div>
+      <div class="alert info">No accounts exist yet. On your own computer, create one with <code>jira-agent user add NAME</code>. On a hosted server, set <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> in its settings and restart it.</div>
     {% else %}
     <form method="post" action="/login">
       <input type="hidden" name="next" value="{{ next }}">
