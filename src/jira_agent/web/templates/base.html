@@ -108,6 +108,11 @@ pre { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var
       padding: .85rem 1rem; font-family: var(--font-mono); font-size: .85rem; }
 code { font-family: var(--font-mono); font-size: .88em; background: var(--surface-2); padding: .05rem .35rem; border-radius: 4px; }
 
+body.no-sidebar { grid-template-columns: 1fr; }
+.signed-in { margin-bottom: .6rem; color: var(--sidebar-text); }
+.link-btn { background: none; border: none; padding: 0; color: var(--sidebar-text); font-weight: 600;
+            text-decoration: underline; cursor: pointer; }
+.link-btn:hover { background: none; color: #fff; }
 @media (max-width: 860px) {
   body { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .8rem 1rem; }
@@ -118,8 +123,9 @@ code { font-family: var(--font-mono); font-size: .88em; background: var(--surfac
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
-<body>
+<body{% if hide_sidebar %} class="no-sidebar"{% endif %}>
 {% set path = request.url.path %}
+{% if not hide_sidebar %}
 <aside class="sidebar">
   <a class="brand" href="/"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Sprint Agent</a>
   {% if config %}
@@ -130,8 +136,16 @@ code { font-family: var(--font-mono); font-size: .88em; background: var(--surfac
     <a href="/history" {% if path.startswith('/history') %}aria-current="page"{% endif %}>History</a>
     <a href="/monitor" {% if path.startswith('/monitor') %}aria-current="page"{% endif %}>Monitor</a>
   </nav>
-  <div class="sidebar-foot">Settings file: {{ config_file }}</div>
+  <div class="sidebar-foot">
+    {% if request.state.user %}
+    <div class="signed-in">Signed in as <strong>{{ request.state.user }}</strong>
+      <form method="post" action="/logout"><button type="submit" class="link-btn">Log out</button></form>
+    </div>
+    {% endif %}
+    <div>Settings file: {{ config_file }}</div>
+  </div>
 </aside>
+{% endif %}
 <main class="content">
 {% block content %}{% endblock %}
 </main>

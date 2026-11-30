@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<style>
+  .login-wrap { min-height: 80vh; display: grid; place-items: center; }
+  .login-card { width: min(400px, 100%); }
+  .login-card input { width: 100%; margin-top: .3rem; }
+  .login-brand { display: flex; align-items: center; gap: .6rem; font-weight: 700; color: var(--ocean); margin-bottom: 1.25rem; }
+  .login-brand .mark i:nth-child(1) { background: var(--ocean); }
+</style>
+<div class="login-wrap">
+  <div class="card login-card">
+    <div class="login-brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Sprint Agent</div>
+    <h1>Log in</h1>
+    <p class="muted">Turns your team's updates into reviewed Jira changes.</p>
+    {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+    {% if no_users %}
+      <div class="alert info">No accounts exist yet. Whoever runs the server creates one with <code>jira-agent user add NAME</code>.</div>
+    {% else %}
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label>Username<input name="username" autocomplete="username" required autofocus value="{{ username }}"></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+      <div class="actions"><button type="submit" class="primary" style="width:100%; justify-content:center">Log in</button></div>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

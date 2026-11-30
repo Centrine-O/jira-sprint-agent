@@ -703,5 +703,69 @@ def serve(
     uvicorn.run("jira_agent.web.app:app", host="127.0.0.1", port=port, log_level="warning")
 
 
+# ---- user accounts for the web interface -----------------------------------
+
+user_app = typer.Typer(help="Manage who can log in to the web interface.", no_args_is_help=True)
+app.add_typer(user_app, name="user")
+
+
+@user_app.command("add")
+def user_add(username: str = typer.Argument(..., help="Login name, e.g. centrine")) -> None:
+    """Create a login account."""
+    from jira_agent import auth
+
+    password = typer.prompt("Password (10+ characters)", hide_input=True, confirmation_prompt=True)
+    try:
+        auth.add_user(username, password)
+    except auth.AuthError as exc:
+        _fail(str(exc))
+        raise typer.Exit(code=1)
+    _ok(f"User '{username}' created.")
+
+
+@user_app.command("list")
+def user_list() -> None:
+    """Show every login account."""
+    from jira_agent import auth
+
+    users = auth.list_users()
+    if not users:
+        typer.echo("No users yet. Create one with: jira-agent user add NAME")
+        return
+    for u in users:
+        last = (u["last_login"] or "never")[:16].replace("T", " ")
+        typer.echo(f"  {u['username']:<20} last login: {last}")
+
+
+@user_app.command("password")
+def user_password(username: str = typer.Argument(..., help="Login name")) -> None:
+    """Change a user's password (logs them out everywhere)."""
+    from jira_agent import auth
+
+    password = typer.prompt("New password (10+ characters)", hide_input=True, confirmation_prompt=True)
+    try:
+        auth.set_password(username, password)
+    except auth.AuthError as exc:
+        _fail(str(exc))
+        raise typer.Exit(code=1)
+    _ok(f"Password changed for '{username}'.")
+
+
+@user_app.command("remove")
+def user_remove(username: str = typer.Argument(..., help="Login name")) -> None:
+    """Delete a login account."""
+    from jira_agent import auth
+
+    if not typer.confirm(f"Remove user '{username}'?", default=False):
+        typer.echo("Nothing changed.")
+        raise typer.Exit()
+    try:
+        auth.remove_user(username)
+    except auth.AuthError as exc:
+        _fail(str(exc))
+        raise typer.Exit(code=1)
+    _ok(f"User '{username}' removed.")
+
+
 if __name__ == "__main__":
     app()

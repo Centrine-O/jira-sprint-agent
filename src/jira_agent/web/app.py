@@ -346,3 +346,93 @@ def monitor_logs_download():
     if not LOG_FILE.exists():
         return JSONResponse({"error": "No log file yet."}, status_code=404)
     return FileResponse(LOG_FILE, filename="agent.log", media_type="text/plain")
+
+
+# ---- login -----------------------------------------------------------------
+
+from urllib.parse import quote as _quote  # noqa: E402
+
+from jira_agent import auth  # noqa: E402
+
+SESSION_COOKIE = "sa_session"
+PUBLIC_PATHS = {"/login", "/healthz"}
+LOCK_AFTER_FAILURES = 5
+LOCK_WINDOW_SECONDS = 15 * 60
+_failures: dict[str, list[float]] = {}
+
+
+def _cookie_secure() -> bool:
+    return os.environ.get("COOKIE_SECURE", "0") == "1"
+
+
+def _locked_out(key: str) -> bool:
+    now = time.time()
+    recent = [t for t in _failures.get(key, []) if now - t < LOCK_WINDOW_SECONDS]
+    _failures[key] = recent
+    return len(recent) >= LOCK_AFTER_FAILURES
+
+
+def _safe_next(target: str | None) -> str:
+    return target if target and target.startswith("/") and not target.startswith("//") else "/"
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    if request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+    user = await run_in_threadpool(auth.session_user, request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        if request.url.path.startswith("/monitor/"):
+            return JSONResponse({"error": "Log in required."}, status_code=401)
+        target = request.url.path if request.method == "GET" else "/"
+        return RedirectResponse(f"/login?next={_quote(target)}", status_code=303)
+    request.state.user = user
+    return await call_next(request)
+
+
+@app.get("/healthz")
+def healthz() -> JSONResponse:
+    return JSONResponse({"status": "ok"})
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, next: str = "/") -> HTMLResponse:
+    no_users = auth.user_count() == 0
+    return _render(request, "login.html", hide_sidebar=True, no_users=no_users,
+                   error=None, next=_safe_next(next), username="")
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def login_submit(request: Request, username: str = Form(""), password: str = Form(""),
+                       next: str = Form("/")):
+    client = request.client.host if request.client else "unknown"
+    key = f"{username.strip().lower()}|{client}"
+    if _locked_out(key):
+        log.warning("Login blocked for '%s' from %s: too many failed attempts", username, client)
+        return _render(request, "login.html", hide_sidebar=True, no_users=False, next=_safe_next(next),
+                       username=username, error="Too many failed attempts. Try again in 15 minutes.")
+    ok = await run_in_threadpool(auth.authenticate, username, password)
+    if not ok:
+        _failures.setdefault(key, []).append(time.time())
+        log.warning("Failed login for '%s' from %s", username, client)
+        return _render(request, "login.html", hide_sidebar=True, no_users=False, next=_safe_next(next),
+                       username=username, error="That username and password don't match.")
+    _failures.pop(key, None)
+    token = await run_in_threadpool(auth.create_session, username)
+    log.info("User '%s' logged in from %s", username.strip(), client)
+    response = RedirectResponse(_safe_next(next), status_code=303)
+    response.set_cookie(SESSION_COOKIE, token, max_age=auth.SESSION_HOURS * 3600, httponly=True,
+                        samesite="lax", secure=_cookie_secure())
+    return response
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    token = request.cookies.get(SESSION_COOKIE)
+    user = getattr(request.state, "user", None)
+    await run_in_threadpool(auth.end_session, token)
+    if user:
+        log.info("User '%s' logged out", user)
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
