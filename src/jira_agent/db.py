@@ -10,6 +10,7 @@ Write schemas with {id} and {float} for the column types that differ.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -57,7 +58,27 @@ def describe() -> str:
 def _pg_connect() -> Any:
     if psycopg is None:
         raise RuntimeError("DATABASE_URL is set but psycopg isn't installed.")
-    return psycopg.connect(database_url(), row_factory=dict_row, autocommit=True, connect_timeout=15)
+    try:
+        return psycopg.connect(database_url(), row_factory=dict_row, autocommit=True, connect_timeout=15)
+    except psycopg.Error as exc:
+        # `from None` drops the original error, whose text can contain the password.
+        raise DatabaseError(f"Couldn't connect to the database ({describe()}): {scrub(str(exc))}") from None
+
+
+class DatabaseError(RuntimeError):
+    """A database problem, with any password removed from the message."""
+
+
+def scrub(text: str) -> str:
+    """Remove database passwords from a message, whatever form the connection string is in."""
+    url = database_url() or ""
+    match = re.match(r"^[A-Za-z+]+://[^:/@\s]*:([^@\s]+)@", url)
+    if match:
+        text = text.replace(match.group(1), "***")
+    text = re.sub(r"(postgres(?:ql)?://[^:/@\s]*:)[^@\s]+@", r"\1***@", text)
+    text = re.sub(r"(password\s*=\s*)\S+", r"\1***", text, flags=re.IGNORECASE)
+    text = re.sub(r'"[^"\s]*@', '"***@', text)  # fragments like "secret@host" in parser errors
+    return text
 
 
 class Database:
