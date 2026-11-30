@@ -16,6 +16,7 @@ from jira_agent.audit.log import AuditLog
 from jira_agent.board_config import BoardConfig, load_board_config
 from jira_agent.config import get_secrets
 from jira_agent.jira.client import JiraClient
+from jira_agent.db import describe as describe_db
 from jira_agent.logs import get_logger, read_logs
 
 log = get_logger("monitor")
@@ -81,10 +82,10 @@ def run_health_checks(config_path: Path) -> list[dict[str, Any]]:
         with AuditLog() as audit_log:
             runs = audit_log.list_runs(1)
         if not runs:
-            return "ok", "Audit log ready (no runs yet)"
+            return "ok", f"{describe_db()}: ready (no runs yet)"
         last = runs[0]
         status = "warn" if last["status"] == "completed_with_errors" else "ok"
-        return status, (f"Last run #{last['id']}: {last['status'].replace('_', ' ')} "
+        return status, (f"{describe_db()}: last run #{last['id']}: {last['status'].replace('_', ' ')} "
                         f"at {last['started_at'][:19].replace('T', ' ')} UTC")
 
     def disk() -> tuple[str, str]:

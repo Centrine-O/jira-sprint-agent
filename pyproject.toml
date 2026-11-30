@@ -19,6 +19,7 @@ dependencies = [
     "jinja2",
     "python-multipart",
     "typer",
+    "psycopg[binary]",
 ]
 
 [project.optional-dependencies]

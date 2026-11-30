@@ -1,22 +1,21 @@
-"""Audit log: a local SQLite record of every run and every change made.
+"""Audit log: a record of every run and every change made.
 
-Stored in data/audit.db (ignored by Git). Records the pasted text, the plan,
-what was approved, what happened in Jira, and before/after values for undo.
+Stored through jira_agent.db: SQLite (data/audit.db) locally, Postgres when
+DATABASE_URL is set. Records the pasted text, the plan, what was approved,
+what happened in Jira, and before/after values for undo.
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path("data/audit.db")
+from jira_agent.db import Database
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    id              {id},
     started_at      TEXT NOT NULL,
     finished_at     TEXT,
     runner          TEXT,
@@ -31,8 +30,8 @@ CREATE TABLE IF NOT EXISTS runs (
     status          TEXT NOT NULL DEFAULT 'started'
 );
 CREATE TABLE IF NOT EXISTS action_results (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id       INTEGER NOT NULL REFERENCES runs(id),
+    id           {id},
+    run_id       BIGINT NOT NULL REFERENCES runs(id),
     action_id    TEXT,
     action_type  TEXT,
     target       TEXT,
@@ -44,7 +43,7 @@ CREATE TABLE IF NOT EXISTS action_results (
     after_json   TEXT,
     recorded_at  TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_results_run ON action_results(run_id);
+CREATE INDEX IF NOT EXISTS idx_results_run ON action_results(run_id)
 """
 
 
@@ -57,13 +56,9 @@ def _dump(value: Any) -> str | None:
 
 
 class AuditLog:
-    def __init__(self, path: Path = DEFAULT_DB_PATH) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = path
-        self._db = sqlite3.connect(path)
-        self._db.row_factory = sqlite3.Row
-        self._db.executescript(SCHEMA)
-        self._db.commit()
+    def __init__(self) -> None:
+        self._db = Database()
+        self._db.ensure_schema("audit", SCHEMA)
 
     def close(self) -> None:
         self._db.close()
@@ -89,14 +84,12 @@ class AuditLog:
         output_tokens: int,
         dry_run: bool,
     ) -> int:
-        cur = self._db.execute(
+        return self._db.insert(
             "INSERT INTO runs (started_at, runner, project_key, updates_text, plan_json, model, "
             "prompt_version, input_tokens, output_tokens, dry_run) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (_now(), runner, project_key, updates_text, _dump(plan), model,
              prompt_version, input_tokens, output_tokens, int(dry_run)),
         )
-        self._db.commit()
-        return int(cur.lastrowid)
 
     def record_action(
         self,
@@ -119,54 +112,45 @@ class AuditLog:
             (run_id, action_id, action_type, target, issue_key, decision, outcome,
              error, _dump(before), _dump(after), _now()),
         )
-        self._db.commit()
 
     def finish_run(self, run_id: int, status: str) -> None:
         """status: completed | completed_with_errors | dry_run | cancelled."""
-        self._db.execute(
-            "UPDATE runs SET finished_at = ?, status = ? WHERE id = ?", (_now(), status, run_id)
-        )
-        self._db.commit()
+        self._db.execute("UPDATE runs SET finished_at = ?, status = ? WHERE id = ?", (_now(), status, run_id))
 
     # ---- reading ---------------------------------------------------------
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
-        rows = self._db.execute(
+        return self._db.fetchall(
             "SELECT r.*, "
             "  (SELECT COUNT(*) FROM action_results a WHERE a.run_id = r.id AND a.outcome = 'applied') AS applied, "
             "  (SELECT COUNT(*) FROM action_results a WHERE a.run_id = r.id AND a.outcome = 'failed') AS failed "
             "FROM runs r ORDER BY r.id DESC LIMIT ?",
             (limit,),
-        ).fetchall()
-        return [dict(row) for row in rows]
+        )
 
     def get_run(self, run_id: int) -> dict[str, Any] | None:
-        run = self._db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        run = self._db.fetchone("SELECT * FROM runs WHERE id = ?", (run_id,))
         if run is None:
             return None
-        results = self._db.execute(
-            "SELECT * FROM action_results WHERE run_id = ? ORDER BY id", (run_id,)
-        ).fetchall()
-        data = dict(run)
-        data["plan"] = json.loads(data.pop("plan_json") or "null")
-        data["results"] = []
-        for row in results:
-            item = dict(row)
+        results = self._db.fetchall("SELECT * FROM action_results WHERE run_id = ? ORDER BY id", (run_id,))
+        run["plan"] = json.loads(run.pop("plan_json") or "null")
+        run["results"] = []
+        for item in results:
             item["before"] = json.loads(item.pop("before_json") or "null")
             item["after"] = json.loads(item.pop("after_json") or "null")
-            data["results"].append(item)
-        return data
+            run["results"].append(item)
+        return run
 
     def recent_changes(self, project_key: str, days: int = 14, limit: int = 100) -> list[dict[str, Any]]:
         """Changes the tool applied to this project recently (newest first), for the planner."""
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
-        rows = self._db.execute(
+        rows = self._db.fetchall(
             "SELECT a.action_id, a.action_type, a.issue_key, a.recorded_at, r.id AS run_id, r.plan_json "
             "FROM action_results a JOIN runs r ON r.id = a.run_id "
             "WHERE r.project_key = ? AND a.outcome = 'applied' AND a.recorded_at >= ? "
             "ORDER BY a.id DESC LIMIT ?",
             (project_key, since, limit),
-        ).fetchall()
+        )
         plans: dict[int, dict[str, Any]] = {}
         changes: list[dict[str, Any]] = []
         for row in rows:
