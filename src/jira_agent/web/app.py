@@ -69,6 +69,7 @@ class PendingPlan:
     runner: str
     result: PlanResult
     checked: list[CheckedAction]
+    config: BoardConfig | None = None
 
 
 _pending: dict[str, PendingPlan] = {}
@@ -91,6 +92,7 @@ def _jira_url() -> str:
 def _render(request: Request, name: str, **context) -> HTMLResponse:
     context.setdefault("jira_url", _jira_url())
     context.setdefault("config_file", str(_config_path()))
+    context.setdefault("all_boards", _safe_list_boards())
     return TEMPLATES.TemplateResponse(request, name, context)
 
 
@@ -117,7 +119,7 @@ def _make_plan(config: BoardConfig, text: str, update_from: str | None) -> Pendi
         checked = validate_plan(result.plan, config, context, jira)
     pending = PendingPlan(
         id=secrets.token_urlsafe(12), created=time.time(), text=text,
-        update_from=update_from, runner=runner, result=result, checked=checked,
+        update_from=update_from, runner=runner, result=result, checked=checked, config=config,
     )
     with _lock:
         _pending[pending.id] = pending
@@ -172,7 +174,7 @@ def _review_rows(pending: PendingPlan) -> list[dict]:
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
     try:
-        config, error = load_board_config(_config_path()), None
+        config, error = _current_board(request), None
     except ConfigError as exc:
         config, error = None, str(exc)
     return _render(request, "index.html", config=config, error=error, text="", update_from="")
@@ -181,7 +183,7 @@ def index(request: Request) -> HTMLResponse:
 @app.post("/plan", response_class=HTMLResponse)
 async def make_plan(request: Request, text: str = Form(""), update_from: str = Form("")):
     try:
-        config = load_board_config(_config_path())
+        config = _current_board(request)
     except ConfigError as exc:
         return _render(request, "index.html", config=None, error=str(exc), text=text, update_from=update_from)
     if not text.strip():
@@ -197,20 +199,21 @@ async def make_plan(request: Request, text: str = Form(""), update_from: str = F
 @app.get("/review/{pid}", response_class=HTMLResponse)
 def review(request: Request, pid: str) -> HTMLResponse:
     pending = _get_pending(pid)
-    config = load_board_config(_config_path())
+    config = _current_board(request)
     if pending is None:
         return _render(request, "index.html", config=config, text="", update_from="",
                        error="That plan has expired or was already applied. Paste the updates again.")
-    return _render(request, "review.html", config=config, p=pending, rows=_review_rows(pending), error=None)
+    return _render(request, "review.html", config=pending.config or config, p=pending, rows=_review_rows(pending), error=None)
 
 
 @app.post("/clarify/{pid}", response_class=HTMLResponse)
 async def clarify(request: Request, pid: str):
     pending = _get_pending(pid)
-    config = load_board_config(_config_path())
+    config = _current_board(request)
     if pending is None:
         return RedirectResponse(f"/review/{pid}", status_code=303)
     form = await request.form()
+    config = pending.config or config
     answers = []
     for i, q in enumerate(pending.result.plan.clarifications):
         answer = str(form.get(f"answer_{i}", "")).strip()
@@ -233,11 +236,12 @@ async def clarify(request: Request, pid: str):
 @app.post("/apply/{pid}", response_class=HTMLResponse)
 async def apply(request: Request, pid: str):
     pending = _get_pending(pid)
-    config = load_board_config(_config_path())
+    config = _current_board(request)
     if pending is None:
         return _render(request, "index.html", config=config, text="", update_from="",
                        error="That plan has expired or was already applied. Paste the updates again.")
     form = await request.form()
+    config = pending.config or config
     dry_run = str(form.get("mode", "dry")) != "apply"
     ready = {c.action.id for c in pending.checked if c.ok}
     approved = {str(v) for v in form.getlist("approved")} & ready
@@ -318,15 +322,15 @@ _STATUS_ORDER = {"ok": 0, "warn": 1, "fail": 2}
 @app.get("/monitor", response_class=HTMLResponse)
 def monitor(request: Request) -> HTMLResponse:
     try:
-        config = load_board_config(_config_path())
+        config = _current_board(request)
     except ConfigError:
         config = None
     return _render(request, "monitor.html", config=config)
 
 
 @app.get("/monitor/health")
-async def monitor_health() -> JSONResponse:
-    checks = await run_in_threadpool(run_health_checks, _config_path())
+async def monitor_health(request: Request) -> JSONResponse:
+    checks = await run_in_threadpool(run_health_checks, _config_path(), _current_board_or_none(request))
     overall = max((c["status"] for c in checks), key=lambda s: _STATUS_ORDER.get(s, 0), default="ok")
     return JSONResponse({
         "overall": overall,
@@ -458,3 +462,56 @@ def _bootstrap_admin() -> None:
 
 
 _bootstrap_admin()
+
+
+# ---- boards: which project each user is working on --------------------------
+
+from jira_agent import boards as boards_mod  # noqa: E402
+
+
+def _current_board_or_none(request: Request) -> BoardConfig | None:
+    user = getattr(request.state, "user", None)
+    return boards_mod.get_active_board(user) if user else None
+
+
+def _current_board(request: Request) -> BoardConfig:
+    board = _current_board_or_none(request)
+    if board is None:
+        raise ConfigError("No boards are set up yet. Open Boards and add one.")
+    return board
+
+
+def _safe_list_boards() -> list[BoardConfig]:
+    try:
+        return boards_mod.list_boards()
+    except Exception:  # never break a page because of this list
+        return []
+
+
+@app.post("/boards/switch")
+async def switch_board(request: Request, project_key: str = Form("")):
+    user = getattr(request.state, "user", None)
+    try:
+        await run_in_threadpool(boards_mod.set_active_board, user, project_key)
+        log.info("User '%s' switched to board %s", user, project_key)
+    except boards_mod.BoardError as exc:
+        log.warning("Board switch failed for '%s': %s", user, exc)
+    back = request.headers.get("referer", "/")
+    from urllib.parse import urlparse
+    path = urlparse(back).path or "/"
+    if path.startswith("/review/") or path.startswith("/apply/") or path.startswith("/clarify/"):
+        path = "/"  # a plan belongs to its own board; start fresh on the new one
+    return RedirectResponse(path, status_code=303)
+
+
+def _import_board_file_once() -> None:
+    """On a fresh database, bring in an existing settings file (e.g. Render's secret file)."""
+    try:
+        imported = boards_mod.import_from_file_if_empty(_config_path())
+        if imported:
+            log.info("Imported board %s from %s on first start", imported.project_key, _config_path())
+    except Exception as exc:  # never stop the app from starting
+        log.error("Couldn't import the board settings file: %s", exc)
+
+
+_import_board_file_once()

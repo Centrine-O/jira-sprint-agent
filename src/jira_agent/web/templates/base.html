@@ -109,6 +109,10 @@ pre { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var
 code { font-family: var(--font-mono); font-size: .88em; background: var(--surface-2); padding: .05rem .35rem; border-radius: 4px; }
 
 body.no-sidebar { grid-template-columns: 1fr; }
+.switcher { margin-top: .6rem; }
+.switch-label { display: block; margin: 0 0 .25rem; font-size: .78rem; color: var(--sidebar-muted); }
+.switcher select { width: 100%; background: rgba(255,255,255,.1); color: #fff; border-color: rgba(255,255,255,.25); }
+.switcher option { color: var(--ink); }
 .signed-in { margin-bottom: .6rem; color: var(--sidebar-text); }
 .link-btn { background: none; border: none; padding: 0; color: var(--sidebar-text); font-weight: 600;
             text-decoration: underline; cursor: pointer; }
@@ -129,7 +133,19 @@ body.no-sidebar { grid-template-columns: 1fr; }
 <aside class="sidebar">
   <a class="brand" href="/"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Sprint Agent</a>
   {% if config %}
-  <div class="board"><strong>{{ config.project_name }}</strong>{{ config.board_name }}</div>
+  <div class="board"><strong>{{ config.project_name }}</strong>{{ config.board_name }}
+    {% if all_boards and all_boards | length > 1 %}
+    <form method="post" action="/boards/switch" class="switcher">
+      <label for="board-switch" class="switch-label">Switch board</label>
+      <select id="board-switch" name="project_key" onchange="this.form.submit()">
+        {% for b in all_boards %}
+        <option value="{{ b.project_key }}" {% if b.project_key == config.project_key %}selected{% endif %}>{{ b.project_name }} ({{ b.project_key }})</option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit">Switch</button></noscript>
+    </form>
+    {% endif %}
+  </div>
   {% endif %}
   <nav class="nav" aria-label="Main">
     <a href="/" {% if path == '/' or path.startswith('/review') or path.startswith('/apply') or path.startswith('/plan') or path.startswith('/clarify') %}aria-current="page"{% endif %}>Paste updates</a>

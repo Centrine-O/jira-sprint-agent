@@ -57,7 +57,7 @@ def _utc_cutoff(hours: int = 24) -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
 
 
-def run_health_checks(config_path: Path) -> list[dict[str, Any]]:
+def run_health_checks(config_path: Path, board: BoardConfig | None = None) -> list[dict[str, Any]]:
     state: dict[str, BoardConfig] = {}
 
     def app_info() -> tuple[str, str]:
@@ -74,10 +74,10 @@ def run_health_checks(config_path: Path) -> list[dict[str, Any]]:
         missing = get_secrets().placeholder_problems()
         if missing:
             return "fail", "Still template placeholders in settings: " + ", ".join(missing)
-        config = load_board_config(config_path)
+        config = board or load_board_config(config_path)
         state["config"] = config
         return "ok", (f"{config.project_key} board {config.board_id}, "
-                      f"{len(config.team)} team members (config from {config_path})")
+                      f"{len(config.team)} team members (" + ("stored in the database" if board else f"config from {config_path}") + ")")
 
     def database() -> tuple[str, str]:
         with Database() as db:
