@@ -515,3 +515,126 @@ def _import_board_file_once() -> None:
 
 
 _import_board_file_once()
+
+
+# ---- boards page: add, edit, refresh, remove ---------------------------------
+
+from pydantic import ValidationError as _ValidationError  # noqa: E402
+
+from jira_agent.jira import discovery as _discovery  # noqa: E402
+
+
+def _boards_redirect(message: str) -> RedirectResponse:
+    return RedirectResponse("/boards?msg=" + _quote(message), status_code=303)
+
+
+@app.get("/boards", response_class=HTMLResponse)
+async def boards_page(request: Request) -> HTMLResponse:
+    details = await run_in_threadpool(boards_mod.board_details)
+    added = {d["config"].project_key for d in details}
+
+    def fetch_projects() -> list[dict]:
+        with JiraClient() as jira:
+            return list(jira.paginate("/rest/api/3/project/search"))
+
+    projects, jira_error = [], None
+    try:
+        projects = await run_in_threadpool(fetch_projects)
+    except JiraError as exc:
+        jira_error = str(exc)
+    available = [p for p in projects if p.get("key") not in added]
+    return _render(request, "boards.html", config=_current_board_or_none(request), details=details,
+                   available=available, jira_error=jira_error, message=request.query_params.get("msg"))
+
+
+@app.get("/boards/setup", response_class=HTMLResponse)
+async def board_setup(request: Request, key: str = ""):
+    key = key.strip().upper()
+    if not key:
+        return _boards_redirect("Choose a Jira project first.")
+    existing = await run_in_threadpool(boards_mod.get_board, key)
+
+    def load() -> tuple[dict, list[dict], list[dict]]:
+        with JiraClient() as jira:
+            return (_discovery.get_project(jira, key), boards_mod.scrum_boards(jira, key),
+                    _discovery.get_team_members(jira, key))
+
+    try:
+        project, scrum_boards, members = await run_in_threadpool(load)
+    except JiraError as exc:
+        return _boards_redirect(f"Couldn't read {key} from Jira: {exc}")
+    if not scrum_boards:
+        return _boards_redirect(f"{key} has no Scrum board in Jira. Create one there first, then try again.")
+
+    excluded = {e.lower() for e in (existing.excluded_members if existing else [])}
+    aliases = {m.account_id: m.aliases for m in existing.team} if existing else {}
+    rows = [{"account_id": m["account_id"], "name": m["name"],
+             "included": m["name"].lower() not in excluded,
+             "aliases": ", ".join(aliases.get(m["account_id"], []))} for m in members]
+    type_names = [t["name"] for t in project["issue_types"] if not t["subtask"]]
+    default_type = existing.defaults.new_issue_type if existing else ("Task" if "Task" in type_names else type_names[0])
+    selected_board = existing.board_id if existing else scrum_boards[0]["id"]
+    return _render(request, "board_setup.html", config=_current_board_or_none(request), project=project,
+                   scrum_boards=scrum_boards, rows=rows, type_names=type_names, default_type=default_type,
+                   selected_board=selected_board, existing=existing)
+
+
+async def _build_and_save(request: Request, key: str, board_id: int | None, excluded: list[str],
+                          aliases: dict[str, list[str]], default_type: str | None) -> RedirectResponse:
+    user = request.state.user
+    existing = await run_in_threadpool(boards_mod.get_board, key)
+
+    def build() -> BoardConfig:
+        with JiraClient() as jira:
+            return boards_mod.build_board_config(jira, key, board_id, excluded, aliases, default_type)
+
+    try:
+        config = await run_in_threadpool(build)
+    except (JiraError, boards_mod.BoardError, _ValidationError) as exc:
+        return _boards_redirect(f"Couldn't save {key}: {exc}")
+    if existing:  # keep the tool's own settings for this board
+        config.claude, config.safety, config.naming = existing.claude, existing.safety, existing.naming
+    await run_in_threadpool(boards_mod.save_board, config, user)
+    await run_in_threadpool(boards_mod.set_active_board, user, key)
+    verb = "updated" if existing else "added"
+    return _boards_redirect(f"{config.project_name} ({key}) {verb}, with {len(config.team)} team members. "
+                            "You're now working on this board.")
+
+
+@app.post("/boards/setup")
+async def board_setup_save(request: Request):
+    form = await request.form()
+    key = str(form.get("project_key", "")).strip().upper()
+    board_id = int(form.get("board_id") or 0) or None
+    default_type = str(form.get("default_type", "")).strip() or None
+    excluded: list[str] = []
+    aliases: dict[str, list[str]] = {}
+    for i in range(int(form.get("member_count") or 0)):
+        account_id = str(form.get(f"account_id_{i}", ""))
+        name = str(form.get(f"name_{i}", ""))
+        if not form.get(f"include_{i}"):
+            excluded.append(name)
+        nicknames = [a.strip() for a in str(form.get(f"aliases_{i}", "")).split(",") if a.strip()]
+        if nicknames:
+            aliases[account_id] = nicknames
+    return await _build_and_save(request, key, board_id, excluded, aliases, default_type)
+
+
+@app.post("/boards/{key}/refresh")
+async def board_refresh(request: Request, key: str):
+    existing = await run_in_threadpool(boards_mod.get_board, key)
+    if existing is None:
+        return _boards_redirect(f"There's no board {key}.")
+    aliases = {m.account_id: m.aliases for m in existing.team if m.aliases}
+    return await _build_and_save(request, existing.project_key, existing.board_id, existing.excluded_members,
+                                 aliases, existing.defaults.new_issue_type)
+
+
+@app.post("/boards/{key}/remove")
+async def board_remove(request: Request, key: str):
+    try:
+        await run_in_threadpool(boards_mod.remove_board, key)
+    except boards_mod.BoardError as exc:
+        return _boards_redirect(str(exc))
+    log.info("User '%s' removed board %s", request.state.user, key)
+    return _boards_redirect(f"Board {key} removed from the tool. Nothing was changed in Jira.")

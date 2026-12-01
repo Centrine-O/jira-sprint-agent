@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Boards{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Boards</h1>
+  <p>The Jira projects this tool can update. Switch between them from the sidebar.</p>
+</div>
+{% if message %}<div class="alert info">{{ message }}</div>{% endif %}
+
+<div class="card">
+  <h2>Your boards</h2>
+  {% if details %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Project</th><th>Board</th><th>Team</th><th>Type</th><th>Added</th><th></th></tr></thead>
+    <tbody>
+    {% for d in details %}{% set b = d.config %}
+    <tr>
+      <td><strong>{{ b.project_name }}</strong><br><span class="key">{{ b.project_key }}</span>
+        {% if config and b.project_key == config.project_key %}<br><span class="badge ok">Current</span>{% endif %}</td>
+      <td>{{ b.board_name }}</td>
+      <td>{{ b.team | length }} people{% if b.excluded_members %}<br><span class="muted small">{{ b.excluded_members | length }} left out</span>{% endif %}</td>
+      <td>{{ b.project_style }}</td>
+      <td class="small">{{ (d.created_at or '')[:10] }}<br><span class="muted">{{ d.created_by or '' }}</span></td>
+      <td>
+        <div class="actions" style="margin:0">
+          <a class="btn" href="/boards/setup?key={{ b.project_key }}">Edit team</a>
+          <form method="post" action="/boards/{{ b.project_key }}/refresh"><button type="submit">Refresh from Jira</button></form>
+          <form method="post" action="/boards/{{ b.project_key }}/remove"
+                onsubmit="return confirm('Remove {{ b.project_name }} from the tool? Nothing in Jira is changed.')">
+            <button type="submit">Remove</button></form>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No boards yet. Add one below.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Add a board</h2>
+  {% if jira_error %}
+    <div class="alert error">Couldn't read your Jira projects: {{ jira_error }}</div>
+  {% elif available %}
+  <form method="get" action="/boards/setup" id="add-form">
+    <label>Jira project
+      <select name="key">
+        {% for p in available %}<option value="{{ p.key }}">{{ p.name }} ({{ p.key }})</option>{% endfor %}
+      </select>
+    </label>
+    <div class="actions">
+      <button type="submit" class="primary" id="add-btn">Set up this board</button>
+      <span id="add-working" class="muted" hidden>Reading the project from Jira...</span>
+    </div>
+  </form>
+  <script>
+  document.getElementById('add-form').addEventListener('submit', function () {
+    document.getElementById('add-btn').disabled = true; document.getElementById('add-working').hidden = false;
+  });
+  </script>
+  {% else %}
+    <p class="muted">Every Jira project your account can see is already added.</p>
+  {% endif %}
+</div>
+{% endblock %}

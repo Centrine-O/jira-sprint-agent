@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Set up {{ project.key }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{% if existing %}Edit{% else %}Set up{% endif %} {{ project.name }}</h1>
+  <p>Read from Jira just now. Choose who's on the team and the names they go by in updates; the rest is filled in automatically.</p>
+</div>
+<form method="post" action="/boards/setup" id="setup-form">
+  <input type="hidden" name="project_key" value="{{ project.key }}">
+  <input type="hidden" name="member_count" value="{{ rows | length }}">
+  <div class="card">
+    <h2>Board</h2>
+    <label>Scrum board
+      <select name="board_id">
+        {% for b in scrum_boards %}<option value="{{ b.id }}" {% if b.id == selected_board %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Default type for new work
+      <select name="default_type">
+        {% for t in type_names %}<option {% if t == default_type %}selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+    </label>
+  </div>
+  <div class="card">
+    <h2>Team</h2>
+    <p class="muted small">Untick anyone the tool shouldn't assign or treat as a team member. Nicknames help match updates; separate several with commas.</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>On the team</th><th>Name in Jira</th><th>Nicknames</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      <tr>
+        <td><input type="checkbox" name="include_{{ loop.index0 }}" value="1" {% if r.included %}checked{% endif %}></td>
+        <td>{{ r.name }}
+          <input type="hidden" name="account_id_{{ loop.index0 }}" value="{{ r.account_id }}">
+          <input type="hidden" name="name_{{ loop.index0 }}" value="{{ r.name }}"></td>
+        <td><input name="aliases_{{ loop.index0 }}" value="{{ r.aliases }}" style="width:100%"></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary" id="save-btn">{% if existing %}Save changes{% else %}Add this board{% endif %}</button>
+      <a href="/boards">Cancel</a>
+    </div>
+  </div>
+</form>
+{% endblock %}

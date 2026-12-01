@@ -150,6 +150,7 @@ body.no-sidebar { grid-template-columns: 1fr; }
   <nav class="nav" aria-label="Main">
     <a href="/" {% if path == '/' or path.startswith('/review') or path.startswith('/apply') or path.startswith('/plan') or path.startswith('/clarify') %}aria-current="page"{% endif %}>Paste updates</a>
     <a href="/history" {% if path.startswith('/history') %}aria-current="page"{% endif %}>History</a>
+    <a href="/boards" {% if path.startswith('/boards') %}aria-current="page"{% endif %}>Boards</a>
     <a href="/monitor" {% if path.startswith('/monitor') %}aria-current="page"{% endif %}>Monitor</a>
   </nav>
   <div class="sidebar-foot">

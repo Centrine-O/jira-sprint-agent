@@ -698,7 +698,8 @@ def serve(
         raise typer.Exit(code=1)
 
     os.environ["JIRA_AGENT_CONFIG"] = str(config_path)
-    _ok(f"Board: {config.project_key} ({config.board_name}), settings from {config_path}")
+    _ok(f"Boards are managed on the Boards page (stored in the database). "
+        f"{config_path} is imported once if the database has none.")
     _ok(f"Open http://127.0.0.1:{port} in your browser. Press Ctrl+C here to stop.")
     uvicorn.run("jira_agent.web.app:app", host="127.0.0.1", port=port, log_level="warning")
 
